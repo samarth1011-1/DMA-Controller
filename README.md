@@ -19,6 +19,22 @@ datapaths realign data as it moves through the controller, so a transfer does
 not need to be copied into a transfer-sized alignment buffer. The channels have
 separate AXI4 read and write paths and can be active at the same time.
 
+### At a glance
+
+| Item | Value |
+|---|---|
+| RTL language | Verilog |
+| Data width | 32 bits |
+| Channels | MM2S and S2MM |
+| Clocking | One shared clock domain |
+| Target device | AMD-Xilinx Zynq-7000 XC7Z007SCLG400-1 |
+| RTL verification | 10 self-checking testbenches; 136 alignment cases |
+| Implemented timing constraint | 100 MHz |
+
+This is a simple-mode, register-programmed DMA core. It is intended for small
+FPGA and SoC subsystems rather than as a feature-complete replacement for
+commercial DMA IP.
+
 > [!IMPORTANT]
 > MM2S and S2MM are independent endpoints. The controller does not internally
 > connect its stream output to its stream input. For a memory-to-memory copy,
@@ -108,7 +124,7 @@ flowchart TB
 |---|---|
 | `dma_controller_dual` | Top-level integration and external bus interfaces |
 | `axi4_lite_slave` | Software-visible configuration, command, and status registers |
-| `arbitration_unit` | Converts start requests into channel grants; simultaneous mode is enabled at the top level |
+| `arbitration_unit` | Converts start requests into channel grants; it does not arbitrate memory beats, and simultaneous mode is enabled at the top level |
 | `mm2s_channel` | Integrates MM2S control, AXI read, and source-alignment blocks |
 | `mm2s_control_fsm` | Plans aligned read bursts and tracks MM2S completion and errors |
 | `axi4_full_read_master` | Issues AXI4 INCR reads and validates read responses and `RLAST` |
@@ -200,7 +216,8 @@ stream beginning with the byte at the exact programmed source address.
 
 ## Burst planning and AXI behavior
 
-Each control FSM divides a transfer into one or more aligned AXI4 INCR bursts.
+Each control FSM divides a transfer into one or more aligned AXI4 memory-mapped
+INCR bursts.
 A planned burst is limited by all of the following:
 
 - the number of beats still required by the transfer;
@@ -220,8 +237,8 @@ The top-level module is `dma_controller_dual` in
 | Interface group | Direction relative to DMA | Purpose |
 |---|---:|---|
 | `s_axi_*` | Slave | AXI4-Lite register access from a processor or control master |
-| `m_axi_ar*`, `m_axi_r*` | Master | AXI4 MM2S read-address and read-data channels |
-| `m_axi_aw*`, `m_axi_w*`, `m_axi_b*` | Master | AXI4 S2MM write-address, write-data, and response channels |
+| `m_axi_ar*`, `m_axi_r*` | Master | AXI4 memory-mapped MM2S read-address and read-data channels |
+| `m_axi_aw*`, `m_axi_w*`, `m_axi_b*` | Master | AXI4 memory-mapped S2MM write-address, write-data, and response channels |
 | `m_axis_*` | Master | MM2S output stream; includes `TKEEP` and `TLAST` |
 | `s_axis_*` | Slave | S2MM input stream; includes `TLAST` |
 | `mm2s_status`, `s2mm_status` | Output | Direct copies of the software-readable status values |
@@ -393,6 +410,45 @@ All interfaces in the current top level share one clock and reset domain. Add
 appropriate AXI clock converters or stream clock converters before connecting
 logic in a different clock domain.
 
+## FPGA implementation results
+
+The RTL was synthesized and implemented for an AMD-Xilinx Zynq-7000
+XC7Z007SCLG400-1 target using Vivado. The following figures must be read as
+two different reporting scopes:
+
+| Result | Value | Scope |
+|---|---:|---|
+| LUTs | 984 | DMA core, out-of-context synthesis |
+| Flip-flops | 801 | DMA core, out-of-context synthesis |
+| BRAM | 0 | DMA core, out-of-context synthesis |
+| DSP blocks | 0 | DMA core, out-of-context synthesis |
+| LUTs | 1,985 | Integrated Zynq wrapper, including AXI infrastructure |
+| Flip-flops | 2,089 | Integrated Zynq wrapper, including AXI infrastructure |
+| Clock constraint | 100 MHz (10.000 ns) | Integrated implemented design |
+| Worst setup slack | +1.246 ns | Integrated timing report |
+| Total negative slack | 0 ns | Integrated timing report |
+| Failing setup endpoints | 0 of 5,708 | Integrated timing report |
+| Estimated total on-chip power | 1.660 W | Integrated vectorless estimate |
+
+The integrated power estimate consists of 1.545 W dynamic power and 0.115 W
+static power. The report attributes 1.530 W of the dynamic estimate to the
+Zynq processing system. This is a whole-system vectorless estimate with medium
+confidence, not a measurement of DMA-only power or board power. The timing
+result demonstrates that the integrated design meets the 100 MHz constraint;
+it does not establish the maximum frequency of the DMA core alone.
+
+### Validation boundary
+
+The RTL regression demonstrates the listed protocol, alignment, error, and
+concurrent-operation cases in simulation. Vivado synthesis and implementation
+demonstrate the reported FPGA resource and constrained-timing results. The
+repository does not claim a measured DMA-only board power value, a sustained
+end-to-end throughput figure, or a recorded software-driven DDR copy result.
+The vectorless power number above is for the integrated system and includes the
+Zynq processing system. A complete hardware-software validation should compare
+source and destination memory contents, guard bytes, status bits, and cache
+maintenance behavior on the target board.
+
 ## Design scope and current limitations
 
 - The implemented byte-lane masks, offsets, and stream `TKEEP` are specifically
@@ -406,12 +462,8 @@ logic in a different clock domain.
 - Completion outputs are one-clock pulses; software-visible status bits remain
   latched until cleared.
 
-## Resource-evaluation guidance
-
-The alignment logic is intended to reduce temporary storage compared with an
-architecture that buffers a large part of each transfer. To evaluate that
-claim fairly, synthesize this design and the reference buffered design using
-the same FPGA part, clock constraint, bus width, maximum burst length, and tool
-settings. Compare the DMA hierarchy's BRAM, distributed RAM, LUT, flip-flop,
-and timing results. Exclude debug ILA storage and test-memory BRAM from the
-alignment-memory comparison.
+The top-level `rst_n` input is active-low and is used by the main RTL blocks as
+an asynchronous reset. The standalone `fifo` test module uses its reset
+synchronously. Keep the top-level clock and reset connections within one
+properly managed domain, or add the required clock/reset conversion logic at
+the system boundary.
