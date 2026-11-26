@@ -117,7 +117,9 @@ module mm2s_control_fsm #(
                             error_latched <= 1'b1;
                             state         <= COMPLETE;
                         end else if (beats_remaining <= current_burst) begin
-                            state <= WAIT_ALIGN;
+                            // An aligned transfer can finish its final stream
+                            // beat with this final AXI read response.
+                            state <= align_done ? COMPLETE : WAIT_ALIGN;
                         end else begin
                             beats_remaining <= beats_remaining - {23'd0, current_burst};
                             current_addr <= current_addr + {21'd0, current_burst, 2'b00};
